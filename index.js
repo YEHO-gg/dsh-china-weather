@@ -22,6 +22,14 @@ const parameters = {
       description: '预报天数，1-7，默认 3。',
       default: 3,
     },
+    hours: {
+      type: 'integer',
+      description:
+        '逐小时降水小时数，0-48，默认 0（不返回）。当用户问「今天下午会不会下雨」「几点雨停」「现在出门要不要带伞」这类问题时，传 6-12 最合适——日级降水概率是全天累计，回答不了具体时段。数据来自 Open-Meteo，主预报源不提供时这一段会缺失。',
+      minimum: 0,
+      maximum: 48,
+      default: 0,
+    },
   },
 };
 
@@ -113,6 +121,21 @@ const outputSchema = {
         time: { type: 'string' },
       },
     },
+    hourly: {
+      type: 'array',
+      description:
+        '逐小时降水，仅当请求带 hours>0 且 Open-Meteo 可用时返回。每一项的 time 是当地时间（YYYY-MM-DD HH:mm）。',
+      items: {
+        type: 'object',
+        additionalProperties: false,
+        properties: {
+          time: { type: 'string', description: '当地时间，如 2026-12-05 16:00' },
+          precipitation: { type: 'number', description: '该小时降水量，mm' },
+          probability: { type: 'number', description: '该小时降水概率，%' },
+        },
+        required: ['time'],
+      },
+    },
     sources: {
       type: 'array',
       items: { type: 'string' },
@@ -124,7 +147,7 @@ const outputSchema = {
 const tool = {
   name: 'weather',
   description:
-    '查询中国境内（含港澳台）的实时天气与未来 1-7 天预报。省略 location 时自动按本机公网 IP 定位；也可指定地区——**请优先传「省+市/县」全称（如“湖北省天门市”）**，裸地名有同名歧义。返回实况（气温、体感、湿度、降水、风力）、日出日落、紫外线、逐日预报和空气质量，以及 location.geocoder（这次用的是哪个地理库）和 location.confidence（地名有多确定）。预报有多个数据源轮换：中国天气网（中央气象台体系，国内直连）→ Open-Meteo → wttr.in，一个超时就换下一个，返回里的 weatherSource 会写明这次用的是哪家；地名解析用 Photon/OSM。全部免费、无需 API 密钥。中国境外地区会返回错误。当用户询问天气、气温、下雨、穿衣或出行建议时优先调用。',
+    '查询中国境内（含港澳台）的实时天气与未来 1-7 天预报。省略 location 时自动按本机公网 IP 定位；也可指定地区——**请优先传「省+市/县」全称（如“湖北省天门市”）**，裸地名有同名歧义。返回实况（气温、体感、湿度、降水、风力）、日出日落、紫外线、逐日预报和空气质量；传 hours 可拿到逐小时降水（回答「下午会不会下雨」「几点雨停」「带不带伞」这种具体时段问题，别用日级概率硬答），以及 location.geocoder（这次用的是哪个地理库）和 location.confidence（地名有多确定）。预报有多个数据源轮换：中国天气网（中央气象台体系，国内直连）→ Open-Meteo → wttr.in，一个超时就换下一个，返回里的 weatherSource 会写明这次用的是哪家；地名解析用 Photon/OSM。全部免费、无需 API 密钥。中国境外地区会返回错误。当用户询问天气、气温、下雨、穿衣或出行建议时优先调用。',
   parameters,
   output: {
     schema: outputSchema,
@@ -136,6 +159,7 @@ const tool = {
     return queryWeather({
       location: args?.location,
       days: args?.days,
+      hours: args?.hours,
     });
   },
   presentCall(args) {

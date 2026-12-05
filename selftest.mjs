@@ -29,3 +29,16 @@ for (const item of cases) {
 }
 
 console.log(`\n${cases.length - failed}/${cases.length} succeeded`);
+
+// 逐小时降水（2026-12-05 加）：验证 hours 参数确实返回逐小时数组。
+{
+  const value = await queryWeather({ location: '湖北省天门市', days: 1, hours: 8 });
+  const list = Array.isArray(value.hourly) ? value.hourly : [];
+  console.log(`\n=== 逐小时降水（${list.length} 条） ===`);
+  console.log(renderWeather(value).split('⏱️')[1] ?? 'MISSING');
+  if (list.length === 0) {
+    console.log('FAIL: hours>0 但没有返回 hourly');
+    failed += 1;
+  }
+}
+console.log(`\n完成，失败 ${failed} 条`);

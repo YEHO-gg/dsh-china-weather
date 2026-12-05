@@ -782,6 +782,42 @@ async function openMeteoForecast(place, days, signal) {
   return { ...data, provider: 'open-meteo', providerLabel: 'Open-Meteo' };
 }
 
+/**
+ * 逐小时降水（2026-12-05 加）。
+ *
+ * 起因：日级 `precipitation_probability_max` 是**全天累计**，回答不了
+ * 「今天下午会不会下雨」这种问题——用户看到“中雨 69%”以为要淋雨，
+ * 实际雷达图上雨带在河南、湖北下午是 0 mm。
+ *
+ * 这里单独请求 Open-Meteo 的 hourly 字段，不参与上面的“数据源轮换”：
+ * 中国天气网和 wttr.in 都没有稳定的逐小时结构，硬塞进去只会更脆。
+ */
+async function openMeteoHourly(place, hours, signal) {
+  const url = new URL(FORECAST_ENDPOINT);
+  url.searchParams.set('latitude', String(place.latitude));
+  url.searchParams.set('longitude', String(place.longitude));
+  url.searchParams.set('hourly', 'precipitation,precipitation_probability');
+  url.searchParams.set('current', 'precipitation');
+  url.searchParams.set('timezone', 'auto');
+  url.searchParams.set('forecast_days', '2');
+
+  const data = await fetchJson(url, { signal, timeoutMs: PROVIDER_ATTEMPT_MS });
+  const hourly = data?.hourly;
+  if (!hourly?.time?.length) throw new Error('逐小时数据不完整');
+
+  // 从“当前这个小时”开始截，避免把已经过去的时段也列出来。
+  const nowKey = String(data?.current?.time ?? '').slice(0, 13);
+  let start = nowKey ? hourly.time.findIndex((t) => String(t).slice(0, 13) >= nowKey) : 0;
+  if (start < 0) start = 0;
+
+  const slice = hourly.time.slice(start, start + hours);
+  return slice.map((time, index) => ({
+    time: String(time).replace('T', ' '),
+    precipitation: round1(hourly.precipitation?.[start + index]),
+    probability: hourly.precipitation_probability?.[start + index],
+  }));
+}
+
 /* ───────────────────────── 备用数据源 ───────────────────────── */
 
 function num(value) {
@@ -1201,7 +1237,7 @@ function aqiLevel(aqi) {
   return '严重污染';
 }
 
-function buildValue({ input, place, forecast, air }) {
+function buildValue({ input, place, forecast, air, hourly }) {
   const current = forecast.current;
   const daily = forecast.daily;
   const providerLabel = forecast.providerLabel ?? 'Open-Meteo';
@@ -1252,6 +1288,7 @@ function buildValue({ input, place, forecast, air }) {
       isDay: current.is_day === 1,
     },
     daily: days,
+    hourly: hourly && hourly.length > 0 ? hourly : undefined,
     airQuality: air ?? undefined,
     sources: [
       `${providerLabel}（天气预报，免费、无需密钥）`,
@@ -1313,6 +1350,18 @@ export function renderWeather(value) {
     daily.forEach((day, index) => lines.push(lineForDay(day, index)));
   }
 
+  const hourly = Array.isArray(value.hourly) ? value.hourly : [];
+  if (hourly.length > 0) {
+    lines.push('', `⏱️ 逐小时降水（未来 ${hourly.length} 小时）：`);
+    for (const item of hourly) {
+      const mm = typeof item.precipitation === 'number' ? item.precipitation.toFixed(1) : '-';
+      const chance = typeof item.probability === 'number' ? `${item.probability}%` : '-';
+      lines.push(`- ${String(item.time).slice(11, 16)}  降水 ${mm} mm，概率 ${chance}`);
+    }
+    const total = hourly.reduce((sum, item) => sum + (item.precipitation ?? 0), 0);
+    lines.push(`  合计 ${round1(total)} mm`);
+  }
+
   const geocoderLabel = {
     amap: '高德',
     photon: 'Photon / OpenStreetMap',
@@ -1337,18 +1386,28 @@ function compact(value) {
 }
 
 /** Resolve a location and fetch current weather plus the daily forecast. */
-export async function queryWeather({ location, days, signal } = {}) {
+export async function queryWeather({ location, days, hours, signal } = {}) {
   const input = typeof location === 'string' ? location.trim() : '';
   if (input.length > 40) throw new Error('地区名过长，请提供城市或区县名称（如“杭州”“北京市朝阳区”）。');
 
   const requestedDays = Number.isFinite(days) ? Math.trunc(days) : 3;
   const forecastDays = Math.min(7, Math.max(1, requestedDays));
 
+  const requestedHours = Number.isFinite(hours) ? Math.trunc(hours) : 0;
+  const hourlyCount = Math.min(48, Math.max(0, requestedHours));
+
   const place = input ? await geocode(input, { signal }) : await detectIpLocation(signal);
-  const [forecast, air] = await Promise.all([
+  const [forecast, air, hourly] = await Promise.all([
     fetchForecast(place, forecastDays, signal),
     fetchAirQuality(place, signal),
+    hourlyCount > 0
+      ? openMeteoHourly(place, hourlyCount, signal).catch((error) => {
+          // 逐小时只是附加信息：拿不到就降级，不能让整次查询失败。
+          console.warn?.('[weather] 逐小时降水获取失败：', error?.message ?? error);
+          return undefined;
+        })
+      : Promise.resolve(undefined),
   ]);
 
-  return JSON.parse(JSON.stringify(compact(buildValue({ input, place, forecast, air }))));
+  return JSON.parse(JSON.stringify(compact(buildValue({ input, place, forecast, air, hourly }))));
 }
